@@ -129,13 +129,38 @@ _RX_PHONE_IT = re.compile(
 _RX_ADDRESS_IT = re.compile(
     r"\b(?:viale|via|piazza|piazzale|corso|largo|vicolo|strada|contrada|borgo|lungotevere|lungomare|circonvallazione)\s+"
     r"(?:[A-Za-zÀ-ÿ'\.]+\s+){0,5}[A-Za-zÀ-ÿ'\.]+"
-    r"(?:\s*,?\s*(?:n\.?\s*)?\d{1,4}(?:\s*/\s*[A-Za-z0-9]{1,3})?)?"
     r"(?:"
+        r"\s*,?\s*(?:n\.?\s*)?\d{1,4}(?:\s*/\s*[A-Za-z0-9]{1,3})?"
+        r"(?:\s*,\s*(?:int(?:erno)?\.?|scala|piano|sc\.?)\s*[A-Za-z0-9]{1,4})*"
+        r"(?:"
+            r"\s*[-,]\s*\d{5}\s+[A-Za-zÀ-ÿ'\-\s]{2,25}(?:\s*\([A-Z]{2}\))?"
+            r"|\s+a\s+[A-Za-zÀ-ÿ'\-]{2,25}(?:\s*\(\d{5}\))?"
+            r"|\s*,\s*[A-Za-zÀ-ÿ'\-]{2,25}(?:\s*\([A-Z]{2}\))?"
+        r")?"
+    r"|"
         r"\s*[-,]\s*\d{5}\s+[A-Za-zÀ-ÿ'\-\s]{2,25}(?:\s*\([A-Z]{2}\))?"
-        r"|\s+a\s+[A-Za-zÀ-ÿ'\-]{2,25}(?:\s*\(\d{5}\))?"
-        r"|\s*,\s*[A-Za-zÀ-ÿ'\-]{2,25}(?:\s*\([A-Z]{2}\))?"
     r")",
     re.IGNORECASE,
+)
+_RX_COMPANY_IT = re.compile(
+    r"\b([A-ZÀ-Ý][A-Za-zÀ-ÿ0-9&'\.\-]+(?:\s+[A-ZÀ-Ý][A-Za-zÀ-ÿ0-9&'\.\-]+){0,4}\s+(?:S\.?r\.?l\.?s?\.?|S\.?p\.?A\.?|S\.?n\.?c\.?|S\.?a\.?s\.?|S\.?c\.?a\.?r\.?l\.?))(?=\s|[,;:\)\.]|$)"
+)
+_RX_SOCIAL_HANDLE = re.compile(
+    r"(?<![A-Za-z0-9._%+\-])@[A-Za-z0-9_][A-Za-z0-9_\.]{2,30}\b"
+)
+_RX_GPS_COORDS = re.compile(
+    r"\b\d{1,2}\.\d{3,7}\s*°?\s*[NS]\s*,\s*\d{1,3}\.\d{3,7}\s*°?\s*[EW]\b"
+)
+_RX_TIME_CON_CONTESTO = re.compile(
+    r"\b(?:alle\s+ore|alle|ore)\s+([0-2]?\d:[0-5]\d(?::[0-5]\d)?)\b",
+    re.IGNORECASE,
+)
+_RX_TITOLO_PERSONA = re.compile(
+    r"\b(?:dott\.?ssa|dott\.?|prof\.?ssa|prof\.?|avv\.?|ing\.?|arch\.?|geom\.?|sig\.?ra|sig\.?|collaboratrice|collaboratore)\s+"
+    r"([A-ZÀ-Ý][a-zà-ÿ']{2,20})\s+([A-ZÀ-Ý][a-zà-ÿ']{2,20}(?:\s+[A-ZÀ-Ý][a-zà-ÿ']{2,20})?)\b"
+)
+_RX_ISTITUTO_SCOLASTICO = re.compile(
+    r"\b((?:Istituto\s+Comprensivo|Liceo(?:\s+(?:Classico|Scientifico|Linguistico|Artistico))?|Scuola\s+(?:Elementare|Media|Primaria|Secondaria|Materna)|Università(?:\s+degli\s+Studi\s+di)?)\s+[A-ZÀ-Ý][A-Za-zÀ-ÿ'\.\-\s]{2,40}?)(?=[,;\.\)\n]|$)"
 )
 _RX_DOC_ID = re.compile(
     r"(?:patente(?:\s+di\s+guida)?|carta\s+d['’]identit[aà]|C\.?I\.?E\.?|passaporto)\s*(?:n\.?\s*)?[:\s\-]*([A-Z0-9]{7,10})\b",
@@ -296,13 +321,53 @@ def _estrai_regex_extra(testo: str) -> List[Dict[str, Any]]:
     for m in _RX_IPV4.finditer(testo):
         ip_str = m.group(1)
         if _ipv4_valido(ip_str):
-            # Evita falsi positivi se preceduto da "versione" o "v."
             contesto_prima = testo[max(0, m.start() - 15):m.start()].lower()
             if "version" not in contesto_prima:
                 trovati.append({
                     "tipo": "IPADDRESS", "valore": ip_str,
                     "inizio": m.start(1), "fine": m.end(1), "fonte": "regex", "score": 1.0,
                 })
+
+    # 10. Aziende italiane con forma societaria (S.r.l., S.p.A., ecc.)
+    for m in _RX_COMPANY_IT.finditer(testo):
+        trovati.append({
+            "tipo": "COMPANYNAME", "valore": m.group(1).strip(),
+            "inizio": m.start(1), "fine": m.end(1), "fonte": "regex", "score": 1.0,
+        })
+
+    # 11. Handle social (@username) — esclusi gli indirizzi email
+    for m in _RX_SOCIAL_HANDLE.finditer(testo):
+        trovati.append({
+            "tipo": "USERNAME", "valore": m.group(),
+            "inizio": m.start(), "fine": m.end(), "fonte": "regex", "score": 1.0,
+        })
+
+    # 12. Coordinate geografiche GPS (es. 41.8337° N, 12.4722° E)
+    for m in _RX_GPS_COORDS.finditer(testo):
+        trovati.append({
+            "tipo": "NEARBYGPSCOORDINATE", "valore": m.group(),
+            "inizio": m.start(), "fine": m.end(), "fonte": "regex", "score": 1.0,
+        })
+
+    # 13. Istituti scolastici / universita' con nome proprio
+    for m in _RX_ISTITUTO_SCOLASTICO.finditer(testo):
+        trovati.append({
+            "tipo": "COMPANYNAME", "valore": m.group(1).strip(),
+            "inizio": m.start(1), "fine": m.end(1), "fonte": "regex", "score": 1.0,
+        })
+
+    # 14. Nomi e cognomi preceduti da titolo professionale / ruolo esplicito (dott., prof., avv., collaboratrice...)
+    for m in _RX_TITOLO_PERSONA.finditer(testo):
+        fn, ln = m.group(1), m.group(2)
+        if fn.lower() not in _STOPWORDS_PERSONA and ln.lower() not in _STOPWORDS_PERSONA:
+            trovati.append({
+                "tipo": "FIRSTNAME", "valore": fn,
+                "inizio": m.start(1), "fine": m.end(1), "fonte": "regex", "score": 1.0,
+            })
+            trovati.append({
+                "tipo": "LASTNAME", "valore": ln,
+                "inizio": m.start(2), "fine": m.end(2), "fonte": "regex", "score": 1.0,
+            })
 
     return trovati
 
@@ -435,6 +500,19 @@ def _espandi_a_parola_intera(testo: str, inizio: int, fine: int, tipo: str) -> T
             s -= 1
         while e < n and (testo[e].isalnum() or testo[e] in "-/:+.TZ"):
             e += 1
+        return s, e
+
+    if tipo == "AMOUNT":
+        # Espandi importi numerici completi (es. "84.720," -> "84.720,55", ".450" -> "12.450,00")
+        while s > 0 and (testo[s - 1].isdigit() or testo[s - 1] in ".,"):
+            s -= 1
+        while e < n and (testo[e].isdigit() or testo[e] in ".,"):
+            e += 1
+        # Rimuovi eventuale punteggiatura finale non seguita da cifre
+        while e > s and testo[e - 1] in ".,":
+            e -= 1
+        while s < e and testo[s] in ".,":
+            s += 1
         return s, e
 
     while s > 0 and testo[s - 1].isalnum() and testo[s].isalnum():
