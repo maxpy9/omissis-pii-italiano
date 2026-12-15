@@ -21,7 +21,7 @@ if MODEL_DIR not in sys.path:
     sys.path.insert(0, MODEL_DIR)
 
 from pii_ibrido import PIIDetector
-from engine import post_processa_rilevamenti, applica_anonimizzazione, deanonimizza_testo
+from engine import analizza_con_chunking, post_processa_rilevamenti, applica_anonimizzazione, deanonimizza_testo
 from sessions_store import SessionStore
 
 detector: Optional[PIIDetector] = None
@@ -149,7 +149,7 @@ async def api_anonimizza(req: AnonimizzaRequest):
     if req.rilevamenti_precalcolati is not None:
         dets_puliti = req.rilevamenti_precalcolati
     else:
-        raw_dets = detector.analizza(req.testo) if req.testo.strip() else []
+        raw_dets = analizza_con_chunking(detector, req.testo) if req.testo.strip() else []
         dets_puliti = post_processa_rilevamenti(req.testo, raw_dets)
 
     mappatura_base = sess["mappatura"] if req.mantieni_mappatura_precedente else {}

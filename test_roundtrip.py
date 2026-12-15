@@ -11,7 +11,7 @@ MODEL_DIR = os.path.abspath(os.path.join(BASE_DIR, "..", "pii-italiano-v2"))
 sys.path.insert(0, MODEL_DIR)
 
 from pii_ibrido import PIIDetector
-from engine import post_processa_rilevamenti, applica_anonimizzazione, deanonimizza_testo
+from engine import analizza_con_chunking, post_processa_rilevamenti, applica_anonimizzazione, deanonimizza_testo
 
 
 def esegui_test():
@@ -114,7 +114,7 @@ def esegui_test():
         "EntityType: 1\n\n"
         "Il nome a dominio tera-lab.it e' stato posto nello stato [ok]."
     )
-    raw_w = detector.analizza(testo_whois)
+    raw_w = analizza_con_chunking(detector, testo_whois)
     dets_w = post_processa_rilevamenti(testo_whois, raw_w)
     anon_w, map_w, _ = applica_anonimizzazione(testo_whois, dets_w)
     deanon_w = deanonimizza_testo(anon_w, map_w)
@@ -126,6 +126,64 @@ def esegui_test():
     assert "viale grande muraglia" not in anon_w, f"Indirizzo non anonimizzato! {anon_w}"
     assert deanon_w["testo_ripristinato"] == testo_whois, "Round-trip WHOIS fallito!"
     print("Verifica caso reale WHOIS (Mannucci, RegCode, +39., indirizzo, data ISO) -> OK")
+
+    # Verifica documento TUTTO MAIUSCOLO
+    testo_upper = (
+        "ATTO DI NOTIFICA\n"
+        "DESTINATARIO: GIUSEPPE VERDI\n"
+        "CODICE FISCALE: VRDGPP75C12H501Y\n"
+        "INDIRIZZO: CORSO VITTORIO EMANUELE 108, 00186 ROMA (RM)\n"
+        "TELEFONO: 06/55443322 - EMAIL: GIUSEPPE.VERDI@LIBERO.IT\n"
+        "IBAN: IT60 X054 2811 1010 0000 0012 3456"
+    )
+    dets_u = post_processa_rilevamenti(testo_upper, analizza_con_chunking(detector, testo_upper))
+    anon_u, map_u, _ = applica_anonimizzazione(testo_upper, dets_u)
+    assert "GIUSEPPE" not in anon_u and "VERDI" not in anon_u, f"Nome maiuscolo non rilevato: {anon_u}"
+    assert "06/55443322" not in anon_u and "[PHONENUMBER_" in anon_u, f"Telefono 06/ non rilevato: {anon_u}"
+    assert "IT60 X054" not in anon_u and "[IBAN_" in anon_u, f"IBAN spaziato non rilevato: {anon_u}"
+    assert deanonimizza_testo(anon_u, map_u)["testo_ripristinato"] == testo_upper
+    print("Verifica documento TUTTO MAIUSCOLO + telefono 06/ + IBAN spaziato -> OK")
+
+    # Verifica documento LUNGO > 512 token (chunking)
+    testo_lungo = (
+        "Questo è un paragrafo legale introduttivo senza dati personali per testare documenti lunghi "
+        "oltre il limite nativo di cinquecentododici token del modello transformer DistilBERT. "
+    ) * 28 + "\n\nReferente finale: Avv. Lorenzo Pellegrini, P.IVA IT12345678903, tel 347-987-6543."
+    dets_l = post_processa_rilevamenti(testo_lungo, analizza_con_chunking(detector, testo_lungo))
+    anon_l, map_l, _ = applica_anonimizzazione(testo_lungo, dets_l)
+    assert "Lorenzo" not in anon_l and "Pellegrini" not in anon_l, f"Entità oltre 512 token persa! {anon_l[-150:]}"
+    assert "IT12345678903" not in anon_l, f"P.IVA con prefisso IT persa! {anon_l[-150:]}"
+    assert "347-987-6543" not in anon_l, f"Cellulare con trattini perso! {anon_l[-150:]}"
+    assert deanonimizza_testo(anon_l, map_l)["testo_ripristinato"] == testo_lungo
+    print("Verifica documento LUNGO (>512 token) + P.IVA IT + cell 347-... -> OK")
+
+    # Verifica documento SENZA PII pieno di trappole (0 falsi positivi!)
+    testo_trappole = (
+        "La riunione del consiglio di amministrazione si terrà lunedì prossimo alle ore 15:00.\n"
+        "Il bilancio 2025 mostra un fatturato di 1.250.000 euro, in crescita del 12,5% rispetto al 2024.\n"
+        "Il codice prodotto è PRD-998877, lotto 456789, versione 2.14.1.\n"
+        "Tutti gli articoli del Regolamento Europeo 2016/679 (GDPR) sono stati rispettati."
+    )
+    dets_t = post_processa_rilevamenti(testo_trappole, analizza_con_chunking(detector, testo_trappole))
+    assert len(dets_t) == 0, f"Trovati falsi positivi su testo senza PII: {dets_t}"
+    print("Verifica 0 falsi positivi su testo con trappole (PRD-998877, lotto, 2016/679, v2.14.1) -> OK")
+
+    # Verifica documenti d'identita', targhe, IP e campi persona composti
+    testo_verbale = (
+        "VERBALE N. 2026/00451\n"
+        "Conducente: Matteo Dell'Acqua, patente n. U1A234567B, Carta d'identità CA12345AB, "
+        "veicolo targato AB123CD, residente in Largo Argentina 7, Roma.\n"
+        "IP 192.168.1.45 - Emessa a: Francesca Romana Moretti"
+    )
+    dets_v = post_processa_rilevamenti(testo_verbale, analizza_con_chunking(detector, testo_verbale))
+    anon_v, map_v, _ = applica_anonimizzazione(testo_verbale, dets_v)
+    assert "U1A234567B" not in anon_v and "CA12345AB" not in anon_v, f"Doc ID persi: {anon_v}"
+    assert "AB123CD" not in anon_v, f"Targa persa: {anon_v}"
+    assert "Largo Argentina 7, Roma" not in anon_v, f"Indirizzo perso: {anon_v}"
+    assert "Francesca" not in anon_v and "Romana" not in anon_v and "Moretti" not in anon_v, f"Nome composto perso: {anon_v}"
+    assert "2026/00451" in anon_v, f"Numero verbale 2026/00451 non deve essere alterato: {anon_v}"
+    assert deanonimizza_testo(anon_v, map_v)["testo_ripristinato"] == testo_verbale
+    print("Verifica verbale (patente, CIE, targa, IP, indirizzo, nome composto) -> OK")
 
     print("\n=== TUTTI I TEST SUPERATI CON SUCCESSO ===")
 
